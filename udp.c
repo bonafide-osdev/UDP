@@ -232,16 +232,19 @@ void entry( void )
 {
 	u32 code;
 	set_ipc_name("NET-UDP");
-	
+
+	grab_console();
 	print( "UDP started \n" );
-	
+	release_console();
 	
 	do {
 		IPv4 = find_ipc_name("NET-IPv4");
 		i_give_up();
 	} while( IPv4.pid == INVALID_PID );
 	
+	grab_console();
 	print( "UDP found IPv4 \n" );
+	release_console();
 	
 	char* buf = (char *)malloc( BUFFER_SIZE );
 	
@@ -254,19 +257,22 @@ void entry( void )
 	ip_proto_register_handler_reply_t* msg = (ip_proto_register_handler_reply_t*)buf;
 	
 	// did we succeed?
+	grab_console();
 	if( msg->protocol != 17 || msg->success != 1 )
 	{
 		// failed for some reason
 		print( "UDP: Could not aquire handler from IPv4 \n" );
+		release_console();
 		exit_thread_sys();
 	}
 	
 	print( "UDP: Aquired handler from IPv4 \n" );
-	
+	release_console();
 	while( 1 )
 	{
 		thread_num sender;
 		receive_ipc( &sender, &code, buf, BUFFER_SIZE, NULL, 0 );
+		grab_console();
 		switch( *(int*)buf ) // first 4 bytes of buf
 		{
 			case UDP_USER_MESSAGE + 1: // user_send
@@ -288,5 +294,6 @@ void entry( void )
 			default:
 				print( "UDP recieved unknown IPC type; discarding \n" );
 		}
+		release_console();
 	}
 }
