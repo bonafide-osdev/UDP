@@ -121,7 +121,7 @@ static void user_recieve( udp_user_recieve_t* buf, thread_num sender )
 			undelivered = undelivered->next;
 		}
 		
-		i_give_up();
+		yield();
 		
 		udp_user_recieve_reply_t* reply = (udp_user_recieve_reply_t*)malloc( sizeof( udp_user_recieve_reply_t ) + undelivered->data_length );
 		
@@ -236,7 +236,7 @@ void entry( void )
 	dprintf( "UDP started \n" );
 	do {
 		IPv4 = find_ipc_name("NET-IPv4");
-		i_give_up();
+		yield();
 	} while( IPv4.pid == INVALID_PID );
 	dprintf( "UDP found IPv4 \n" );
 	char* buf = (char *)malloc( BUFFER_SIZE );
