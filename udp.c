@@ -233,12 +233,12 @@ void entry( void )
 	u32 code;
 	set_ipc_name("NET-UDP");
 
-	printf( "UDP started \n" );
+	dprintf( "UDP started \n" );
 	do {
 		IPv4 = find_ipc_name("NET-IPv4");
 		i_give_up();
 	} while( IPv4.pid == INVALID_PID );
-	printf( "UDP found IPv4 \n" );
+	dprintf( "UDP found IPv4 \n" );
 	char* buf = (char *)malloc( BUFFER_SIZE );
 	
 	// try to aquire protocol handler from IPv4
@@ -253,10 +253,10 @@ void entry( void )
 	if( msg->protocol != 17 || msg->success != 1 )
 	{
 		// failed for some reason
-		printf( "UDP: Could not aquire handler from IPv4 \n" );
+		dprintf( "UDP: Could not aquire handler from IPv4 \n" );
 		exit_thread_sys();
 	}
-	printf( "UDP: Aquired handler from IPv4 \n" );
+	dprintf( "UDP: Aquired handler from IPv4 \n" );
 	while( 1 )
 	{
 		thread_num sender;
@@ -280,7 +280,7 @@ void entry( void )
 				break;
 				
 			default:
-				printf( "UDP recieved unknown IPC type; discarding \n" );
+				dprintf( "UDP recieved unknown IPC type; discarding \n" );
 				break;
 		}
 	}
