@@ -257,22 +257,21 @@ void entry( void )
 	ip_proto_register_handler_reply_t* msg = (ip_proto_register_handler_reply_t*)buf;
 	
 	// did we succeed?
-	grab_console();
 	if( msg->protocol != 17 || msg->success != 1 )
 	{
 		// failed for some reason
+		grab_console();
 		print( "UDP: Could not aquire handler from IPv4 \n" );
 		release_console();
 		exit_thread_sys();
 	}
-	
+	grab_console();
 	print( "UDP: Aquired handler from IPv4 \n" );
 	release_console();
 	while( 1 )
 	{
 		thread_num sender;
 		receive_ipc( &sender, &code, buf, BUFFER_SIZE, NULL, 0 );
-		grab_console();
 		switch( *(int*)buf ) // first 4 bytes of buf
 		{
 			case UDP_USER_MESSAGE + 1: // user_send
@@ -292,8 +291,10 @@ void entry( void )
 				break;
 				
 			default:
+				grab_console();
 				print( "UDP recieved unknown IPC type; discarding \n" );
+				release_console();
+				break;
 		}
-		release_console();
 	}
 }
