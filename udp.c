@@ -61,8 +61,8 @@ static void user_send( udp_user_send_t* buf, thread_num sender )
 	msg->data_length = buf->data_length + sizeof(udp_header_t); // IPv4 takes it in host order
 	
 	udp_header_t* header = (udp_header_t*)(msg->data);
-	header->source_port = htons( buf->source_port );
-	header->dest_port = htons( buf->dest_port );
+	header->source_port = buf->source_port; // already in network order
+	header->dest_port = buf->dest_port;
 	header->length = htons( sizeof(udp_header_t) + buf->data_length );
 	header->checksum = 0; // zero checksum is ignored
 	
@@ -188,7 +188,7 @@ static void ip_recieve( ip_user_recieve_packet_t* buf, thread_num sender )
 		return;
 	}
 	
-	unsigned short dest_port = ntohs( *(unsigned short*)&buf->data[2] );
+	unsigned short dest_port = *(unsigned short*)&buf->data[2]; // network order, as the ports are kept
 	
 	list_openports_t* list = open_ports;
 	if( !list )
@@ -223,7 +223,7 @@ static void ip_recieve( ip_user_recieve_packet_t* buf, thread_num sender )
 	list->undelivered = newmsg;
 	newmsg->source_addr = buf->source_addr;
 	newmsg->dest_addr = buf->dest_addr;
-	newmsg->source_port = ntohs( header->source_port );
+	newmsg->source_port = header->source_port;
 	newmsg->data_length = ntohs( header->length ) - 8;
 	memcpy( newmsg->data, &buf->data[8], ntohs( header->length ) - 8 );
 }
@@ -235,7 +235,6 @@ void entry( void )
 	
 	print( "UDP started \n" );
 	
-	thread_num UDP = who_am_i();
 	
 	do {
 		IPv4 = find_ipc_name("NET-IPv4");
@@ -247,7 +246,7 @@ void entry( void )
 	char* buf = (char *)malloc( BUFFER_SIZE );
 	
 	// try to aquire protocol handler from IPv4
-	ip_proto_register_handler_t regmsg = { IP_USER_MESSAGE + 3, { UDP.pid, UDP.tid }, 17 };
+	ip_proto_register_handler_t regmsg = { IP_USER_MESSAGE + 3, 17 };
 	send_ipc( IPv4, 0, &regmsg, sizeof( ip_proto_register_handler_t ), NULL, 0 );
 	
 	// wait for reply

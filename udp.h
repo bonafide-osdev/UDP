@@ -1,6 +1,8 @@
 #ifndef _HEADER_UDP_
 #define _HEADER_UDP_
 
+// ALL ports / IP addresses should be passed in NETWORK order
+
 #define UDP_USER_MESSAGE (0x55445010)
 #define UDP_USER_REPLY (0x55445020)
 
