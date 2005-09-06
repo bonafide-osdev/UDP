@@ -18,7 +18,7 @@
 
 #define BUFFER_SIZE (4096)
 
-thread_num IPv4 = { INVALID_PID, INVALID_TID };
+pid_t IPv4 = INVALID_PID;
 
 typedef struct list_undelivered_msg_s
 {
@@ -37,12 +37,12 @@ typedef struct list_openports_s
 	list_undelivered_msg_t* undelivered;
 	unsigned short port;
 	unsigned long bind_addr; // if non-zero, only recieve packets addressed to this ip
-	thread_num owner;
+	pid_t owner;
 } list_openports_t;
 
 list_openports_t* open_ports = NULL;
 
-static void user_send( udp_user_send_t* buf, thread_num sender )
+static void user_send( udp_user_send_t* buf, pid_t sender )
 {
 	// AUTH: should sends over udp be managed by auth? (perhaps only priveleged source ports (1 -> 1023 incl) ?)
 	(void)sender; // for auth, later
@@ -68,11 +68,11 @@ static void user_send( udp_user_send_t* buf, thread_num sender )
 	
 	memcpy( &msg->data[8], buf->data, buf->data_length );
 	
-	send_ipc( IPv4, 0, msg, sizeof(ip_user_sentpacket_t) + buf->data_length + sizeof(udp_header_t), NULL, 0 );
+	post_ipc( IPv4, 0, msg, sizeof(ip_user_sentpacket_t) + buf->data_length + sizeof(udp_header_t), NULL, 0 );
 	free( msg );
 }
 
-static void user_recieve( udp_user_recieve_t* buf, thread_num sender )
+static void user_recieve( udp_user_recieve_t* buf, pid_t sender )
 {
 	// recieving on a port that has already been opened (probably no auth necessary)
 	
@@ -109,7 +109,7 @@ static void user_recieve( udp_user_recieve_t* buf, thread_num sender )
 		reply.dest_port = 0;
 		reply.data_length = 0;
 		
-		send_ipc( sender, 0, &reply, sizeof( reply ), NULL, 0 );
+		post_ipc( sender, 0, &reply, sizeof( reply ), NULL, 0 );
 	}
 	else
 	{
@@ -133,7 +133,7 @@ static void user_recieve( udp_user_recieve_t* buf, thread_num sender )
 		reply->data_length = undelivered->data_length;
 		memcpy( reply->data, undelivered->data, undelivered->data_length );
 		
-		send_ipc( sender, 0, reply, sizeof( udp_user_recieve_reply_t ) + undelivered->data_length, NULL, 0 );
+		post_ipc( sender, 0, reply, sizeof( udp_user_recieve_reply_t ) + undelivered->data_length, NULL, 0 );
 		free( reply );
 
 		// it's delivered now
@@ -142,7 +142,7 @@ static void user_recieve( udp_user_recieve_t* buf, thread_num sender )
 	}
 }
 
-static void user_open_port( udp_user_open_port_t* buf, thread_num sender )
+static void user_open_port( udp_user_open_port_t* buf, pid_t sender )
 {
 	// AUTH: opening a priveleged port (1 -> 1023) is definitely auth business, other ports also?
 	
@@ -150,8 +150,7 @@ static void user_open_port( udp_user_open_port_t* buf, thread_num sender )
 	newport->undelivered = NULL;
 	newport->port = buf->port;
 	newport->bind_addr = buf->addr;
-	newport->owner.pid = sender.pid;
-	newport->owner.tid = INVALID_TID;
+	newport->owner = sender;
 	
 	if( open_ports == NULL )
 	{
@@ -178,12 +177,12 @@ static void user_open_port( udp_user_open_port_t* buf, thread_num sender )
 	}
 	
 	udp_user_open_port_reply_t reply = { UDP_USER_REPLY + 3, buf->addr, buf->port, 1 };
-	send_ipc( sender, 0, &reply, sizeof( reply ), NULL, 0 );
+	post_ipc( sender, 0, &reply, sizeof( reply ), NULL, 0 );
 }
 
-static void ip_recieve( ip_user_recieve_packet_t* buf, thread_num sender )
+static void ip_recieve( ip_user_recieve_packet_t* buf, pid_t sender )
 {
-	if( sender.pid != IPv4.pid )
+	if( sender != IPv4 )
 	{
 		return;
 	}
@@ -230,23 +229,21 @@ static void ip_recieve( ip_user_recieve_packet_t* buf, thread_num sender )
 
 void entry( void )
 {
-	u32 code;
 	set_ipc_name("NET-UDP");
 
 	dprintf( "UDP started \n" );
 	do {
 		IPv4 = find_ipc_name("NET-IPv4");
 		yield();
-	} while( IPv4.pid == INVALID_PID );
+	} while( IPv4 == INVALID_PID );
 	dprintf( "UDP found IPv4 \n" );
 	char* buf = (char *)malloc( BUFFER_SIZE );
 	
 	// try to aquire protocol handler from IPv4
 	ip_proto_register_handler_t regmsg = { IP_USER_MESSAGE + 3, 17 };
-	send_ipc( IPv4, 0, &regmsg, sizeof( ip_proto_register_handler_t ), NULL, 0 );
-	
-	// wait for reply
-	receive_ipc_from( IPv4, &code, buf, sizeof( ip_proto_register_handler_reply_t ), NULL, 0 );
+	struct ipc_mesg reg_out = { .to = IPv4, .copy_data = &regmsg, .copy_length = sizeof( ip_proto_register_handler_t ) };
+	struct ipc_mesg reg_in = { .copy_data = buf, .copy_length = sizeof( ip_proto_register_handler_reply_t ) };
+	send_ipc( &reg_out, &reg_in ); // (waits for the reply)
 	ip_proto_register_handler_reply_t* msg = (ip_proto_register_handler_reply_t*)buf;
 	
 	// did we succeed?
@@ -259,8 +256,9 @@ void entry( void )
 	dprintf( "UDP: Aquired handler from IPv4 \n" );
 	while( 1 )
 	{
-		thread_num sender;
-		receive_ipc( &sender, &code, buf, BUFFER_SIZE, NULL, 0 );
+		struct ipc_mesg ipc_in = { .to = INVALID_PID, .copy_data = buf, .copy_length = BUFFER_SIZE };
+		receive_ipc(&ipc_in);
+		pid_t sender = ipc_in.to;
 		switch( *(int*)buf ) // first 4 bytes of buf
 		{
 			case UDP_USER_MESSAGE + 1: // user_send
