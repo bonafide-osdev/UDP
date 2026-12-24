@@ -1,5 +1,5 @@
 # libudp: what programs that use the network need
-C_CODE = udp.c
+C_CODE = udp.c sockets.c names.c
 CLEAN = libudp.a
 
 all: libudp.a
