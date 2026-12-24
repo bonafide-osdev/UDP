@@ -96,6 +96,16 @@ int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their
 	return length;
 }
 
+bool net_device(u32 which, net_device_info *info){
+	m.ask.port = which;
+	m.ask.wait = 0;
+	if(!talk(NET_DEVICE_INFO, sizeof(m.ask), 0) || m.data.length != sizeof(*info)){
+		return false;
+	}
+	memcpy(info, m.data.data, sizeof(*info));
+	return true;
+}
+
 bool udp_address(const char *text, u32 *ip){
 	u32 all = 0;
 	for(int i = 0; i < 4; i++){
