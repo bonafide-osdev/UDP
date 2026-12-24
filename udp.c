@@ -19,6 +19,7 @@ static union {
 	net_udp_ask ask;
 	net_udp_data data;
 	net_ping_ask ping;
+	net_device_set set;
 	u8 space[sizeof(net_udp_data) + NET_UDP_MAX];
 } m;
 
@@ -120,6 +121,16 @@ bool net_device(u32 which, net_device_info *info){
 	}
 	memcpy(info, m.data.data, sizeof(*info));
 	return true;
+}
+
+int net_device_change(u32 which, const net_device_set *set){
+	lock_udp();
+	m.set = *set;
+	m.set.which = which;
+	talk(NET_DEVICE_SET, sizeof(m.set), 0);
+	const int result = (status == 0) ? net_udp_error : (int)status;
+	unlock_udp();
+	return result;
 }
 
 bool udp_address(const char *text, u32 *ip){
