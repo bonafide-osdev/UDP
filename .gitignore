@@ -1,7 +1,6 @@
 *.o
-*.d
 *.deps
 *.a
-*.bin
-*.elf
+*.so
 *.map
+boot/

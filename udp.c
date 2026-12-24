@@ -1,285 +1,115 @@
-// An implementation of RFC 768 "User Datagram Protocol"
-// udp.c
+//              ---- udp.c ----
+// this source code (making up part of libudp (the user-space library for UDP))
+// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
+// this code is covered by the BGL (BFOS Global License)
 
+// Programs' UDP ports. net has them, and this asks it (see net/udp.h)
 
-// All Rights Reserved (BFOS developement team)
-
-// originally written Jan 11 2005, Robert 'random' Pepperell
-
-#include "os.h"
-#include "diag.h"
 #include "string.h"
-#include "malloc.h"
+#include "sys/os.h"
+#include "auth/auth.h"
+#include "net/udp.h"
 
-#include "net/byteorder.h"
+static cap_id net_cap = { CAP_ALL };
 
-#include "udp.h"
-#include "ipv4.h"
+// Any of the messages
+static union {
+	net_udp_ask ask;
+	net_udp_data data;
+	u8 space[sizeof(net_udp_data) + NET_UDP_MAX];
+} m;
 
-#define BUFFER_SIZE (4096)
+#define PATIENCE 1000 // how long net can take to answer (in 100ths of a second)
 
-pid_t IPv4 = INVALID_PID;
-
-typedef struct list_undelivered_msg_s
-{
-	struct list_undelivered_msg_s* next;
-	unsigned long source_addr;
-	unsigned long dest_addr;
-	unsigned short source_port;
-	// destination port is obviously the one we are listening on :)
-	int data_length;
-	char data[];
-} list_undelivered_msg_t;
-
-typedef struct list_openports_s
-{
-	struct list_openports_s* next;
-	list_undelivered_msg_t* undelivered;
-	unsigned short port;
-	unsigned long bind_addr; // if non-zero, only recieve packets addressed to this ip
-	pid_t owner;
-} list_openports_t;
-
-list_openports_t* open_ports = NULL;
-
-static void user_send( udp_user_send_t* buf, pid_t sender )
-{
-	// AUTH: should sends over udp be managed by auth? (perhaps only priveleged source ports (1 -> 1023 incl) ?)
-	(void)sender; // for auth, later
-	
-	// forward directly to IPv4
-	ip_user_sentpacket_t* msg = (ip_user_sentpacket_t*)malloc( sizeof(ip_user_sentpacket_t) + buf->data_length + sizeof(udp_header_t) );
-	
-	msg->IPC_type = IP_USER_MESSAGE + 1;
-	msg->protocol = 17;
-	msg->TOS = 0;
-	msg->TTL = 255;
-	msg->source_addr = buf->source_addr;
-	msg->dest_addr = buf->dest_addr;
-	msg->fragment_allowed = 0;
-	msg->options_length = 0;
-	msg->data_length = buf->data_length + sizeof(udp_header_t); // IPv4 takes it in host order
-	
-	udp_header_t* header = (udp_header_t*)(msg->data);
-	header->source_port = buf->source_port; // already in network order
-	header->dest_port = buf->dest_port;
-	header->length = htons( sizeof(udp_header_t) + buf->data_length );
-	header->checksum = 0; // zero checksum is ignored
-	
-	memcpy( &msg->data[8], buf->data, buf->data_length );
-	
-	post_ipc( IPv4, 0, msg, sizeof(ip_user_sentpacket_t) + buf->data_length + sizeof(udp_header_t), NULL, 0 );
-	free( msg );
+// Send what's in m to net. If it's something that net answers, wait for that (which can take
+// it this long, as well as PATIENCE). false: it didn't work
+static bool talk(u32 type, size_t size, u32 wait){
+	static u32 last_uid = 0;
+	if(net_cap.id == CAP_ALL){
+		net_cap = auth_get_service("net");
+	}
+	if(net_cap.id == 0 || net_cap.id == CAP_ALL){
+		net_cap.id = CAP_ALL; // (try again next time)
+		return false;
+	}
+	const u32 uid = ++last_uid;
+	m.ask.header = (net_packet){ type, size - sizeof(net_packet) };
+	m.ask.uid = uid; // (it's in the same place in all of them)
+	if(!ipc_reply(net_cap, &m, size, NULL, 0)){
+		return false;
+	}
+	if(type == NET_UDP_CLOSE){
+		return true;
+	}
+	u64 start, now;
+	get_time(&start);
+	do{
+		cap_id from = net_cap;
+		const size_t got = ipc_recv(&from, &m, sizeof(m), NULL, 0, true);
+		if(got >= sizeof(m.data) && m.data.header.type == type && m.data.uid == uid
+		   && m.data.length == got - sizeof(m.data)){
+			return m.data.status == net_udp_ok;
+		}
+		if(got == 0){
+			yield(); // (NPM's doesn't wait, and MM's doesn't if net is gone)
+		}
+		get_time(&now);
+	}while(now - start < (u64)wait + PATIENCE);
+	return false;
 }
 
-static void user_recieve( udp_user_recieve_t* buf, pid_t sender )
-{
-	// recieving on a port that has already been opened (probably no auth necessary)
-	
-	list_openports_t* list = open_ports;
-	if( !list )
-	{
-		return;
-	}
-	while( 1 )
-	{
-		if( !list || (list->port > buf->port) )
-		{
-			return;
-		}
-		if( list->port == buf->port )
-		{
-			if( !buf->addr || list->bind_addr == buf->addr )
-			{
-				break;
-			}
-		}
-		list = list->next;
-	}
-	
-	list_undelivered_msg_t* undelivered = list->undelivered;
-	if( undelivered == NULL )
-	{
-		udp_user_recieve_reply_t reply;
-		
-		reply.IPC_reply_type = UDP_USER_REPLY + 2;
-		reply.source_addr = 0;
-		reply.dest_addr = 0;
-		reply.source_port = 0;
-		reply.dest_port = 0;
-		reply.data_length = 0;
-		
-		post_ipc( sender, 0, &reply, sizeof( reply ), NULL, 0 );
-	}
-	else
-	{
-		// the oldest message is at the end of the list
-		list_undelivered_msg_t** link = &list->undelivered;
-		while( undelivered->next )
-		{
-			link = &undelivered->next;
-			undelivered = undelivered->next;
-		}
-		
-		yield();
-		
-		udp_user_recieve_reply_t* reply = (udp_user_recieve_reply_t*)malloc( sizeof( udp_user_recieve_reply_t ) + undelivered->data_length );
-		
-		reply->IPC_reply_type = UDP_USER_REPLY + 2;
-		reply->source_addr = undelivered->source_addr;
-		reply->dest_addr = undelivered->dest_addr;
-		reply->source_port = undelivered->source_port;
-		reply->dest_port = list->port;
-		reply->data_length = undelivered->data_length;
-		memcpy( reply->data, undelivered->data, undelivered->data_length );
-		
-		post_ipc( sender, 0, reply, sizeof( udp_user_recieve_reply_t ) + undelivered->data_length, NULL, 0 );
-		free( reply );
-
-		// it's delivered now
-		*link = NULL;
-		free( undelivered );
-	}
+static bool ask(u32 type, u16 port, u32 wait){
+	m.ask.port = port;
+	m.ask.wait = wait;
+	return talk(type, sizeof(m.ask), wait);
 }
 
-static void user_open_port( udp_user_open_port_t* buf, pid_t sender )
-{
-	// AUTH: opening a priveleged port (1 -> 1023) is definitely auth business, other ports also?
-	
-	list_openports_t* newport = (list_openports_t*)malloc( sizeof(list_openports_t) );
-	newport->undelivered = NULL;
-	newport->port = buf->port;
-	newport->bind_addr = buf->addr;
-	newport->owner = sender;
-	
-	if( open_ports == NULL )
-	{
-		open_ports = newport;
-		newport->next = NULL;
-	}
-	else
-	{
-		list_openports_t* list = open_ports;
-		if( newport->port < list->port )
-		{
-			newport->next = list;
-			open_ports = newport;
-		}
-		else
-		{
-			while( list->next && list->next->port < newport->port )
-			{
-				list = list->next;
-			}
-			newport->next = list->next;
-			list->next = newport;
-		}
-	}
-	
-	udp_user_open_port_reply_t reply = { UDP_USER_REPLY + 3, buf->addr, buf->port, 1 };
-	post_ipc( sender, 0, &reply, sizeof( reply ), NULL, 0 );
+u16 udp_open(u16 port){
+	return ask(NET_UDP_OPEN, port, 0) ? m.data.port : 0;
 }
 
-static void ip_recieve( ip_user_recieve_packet_t* buf, pid_t sender )
-{
-	if( sender != IPv4 )
-	{
-		return;
-	}
-	
-	unsigned short dest_port = *(unsigned short*)&buf->data[2]; // network order, as the ports are kept
-	
-	list_openports_t* list = open_ports;
-	if( !list )
-	{
-		return;
-	}
-	while( 1 )
-	{
-		if( !list || list->port > dest_port )
-		{
-			return;
-		}
-		if( list->port == dest_port )
-		{
-			if( !list->bind_addr || list->bind_addr == buf->dest_addr )
-			{
-				break;
-			}
-		}
-		list = list->next;
-	}
-	
-	udp_header_t* header = (udp_header_t*)buf->data;
-	
-	if( buf->data_length != ntohs( header->length ) )
-	{
-		return;
-	}
-	
-	list_undelivered_msg_t* newmsg = (list_undelivered_msg_t*)malloc( sizeof(list_undelivered_msg_t) + ntohs( header->length ) - 8 );
-	newmsg->next = list->undelivered;
-	list->undelivered = newmsg;
-	newmsg->source_addr = buf->source_addr;
-	newmsg->dest_addr = buf->dest_addr;
-	newmsg->source_port = header->source_port;
-	newmsg->data_length = ntohs( header->length ) - 8;
-	memcpy( newmsg->data, &buf->data[8], ntohs( header->length ) - 8 );
+void udp_close(u16 port){
+	ask(NET_UDP_CLOSE, port, 0);
 }
 
-void entry( void )
-{
-	set_ipc_name("NET-UDP");
+bool udp_send(u16 port, u32 their_ip, u16 their_port, const void *data, size_t length){
+	if(length > NET_UDP_MAX){
+		return false;
+	}
+	m.data = (net_udp_data){ .port = port, .their_ip = their_ip, .their_port = their_port, .length = length };
+	memcpy(m.data.data, data, length);
+	return talk(NET_UDP_SEND, sizeof(m.data) + length, 0);
+}
 
-	dprintf( "UDP started \n" );
-	do {
-		IPv4 = find_ipc_name("NET-IPv4");
-		yield();
-	} while( IPv4 == INVALID_PID );
-	dprintf( "UDP found IPv4 \n" );
-	char* buf = (char *)malloc( BUFFER_SIZE );
-	
-	// try to aquire protocol handler from IPv4
-	ip_proto_register_handler_t regmsg = { IP_USER_MESSAGE + 3, 17 };
-	struct ipc_mesg reg_out = { .to = IPv4, .copy_data = &regmsg, .copy_length = sizeof( ip_proto_register_handler_t ) };
-	struct ipc_mesg reg_in = { .copy_data = buf, .copy_length = sizeof( ip_proto_register_handler_reply_t ) };
-	send_ipc( &reg_out, &reg_in ); // (waits for the reply)
-	ip_proto_register_handler_reply_t* msg = (ip_proto_register_handler_reply_t*)buf;
-	
-	// did we succeed?
-	if( msg->protocol != 17 || msg->success != 1 )
-	{
-		// failed for some reason
-		dprintf( "UDP: Could not aquire handler from IPv4 \n" );
-		exit_thread_sys();
+int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their_port){
+	if(!ask(NET_UDP_RECV, port, wait)){
+		return -1;
 	}
-	dprintf( "UDP: Aquired handler from IPv4 \n" );
-	while( 1 )
-	{
-		struct ipc_mesg ipc_in = { .to = INVALID_PID, .copy_data = buf, .copy_length = BUFFER_SIZE };
-		receive_ipc(&ipc_in);
-		pid_t sender = ipc_in.to;
-		switch( *(int*)buf ) // first 4 bytes of buf
-		{
-			case UDP_USER_MESSAGE + 1: // user_send
-				user_send( (udp_user_send_t*)buf, sender );
-				break;
-				
-			case UDP_USER_MESSAGE + 2: // user_recieve
-				user_recieve( (udp_user_recieve_t*)buf, sender );
-				break;
-				
-			case UDP_USER_MESSAGE + 3: // user_open_port
-				user_open_port( (udp_user_open_port_t*)buf, sender );
-				break;
-				
-			case IP_USER_REPLY + 1: // packet from IPv4
-				ip_recieve( (ip_user_recieve_packet_t*)buf, sender );
-				break;
-				
-			default:
-				dprintf( "UDP recieved unknown IPC type; discarding \n" );
-				break;
+	const size_t length = (m.data.length < max) ? m.data.length : max;
+	memcpy(to, m.data.data, length);
+	if(their_ip != NULL){
+		*their_ip = m.data.their_ip;
+	}
+	if(their_port != NULL){
+		*their_port = m.data.their_port;
+	}
+	return length;
+}
+
+bool udp_address(const char *text, u32 *ip){
+	u32 all = 0;
+	for(int i = 0; i < 4; i++){
+		u32 part = 0;
+		const char *start = text;
+		while(*text >= '0' && *text <= '9' && text - start < 3){
+			part = part * 10 + (*text++ - '0');
 		}
+		if(text == start || part > 255 || *text != (i < 3 ? '.' : '\0')){
+			return false;
+		}
+		text++;
+		all = (all << 8) | part;
 	}
+	*ip = all;
+	return true;
 }

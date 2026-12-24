@@ -1,8 +1,16 @@
-MODULE_NAME = udp
+# libudp: what programs that use the network need
 C_CODE = udp.c
-ASM_CODE = 
-CLEAN = 
-ALL_TARGETS =
-INSTALL_HEADERS = udp.h
+CLEAN = libudp.a
 
-include $(BUILD_HELPERS)/Makefile.user
+all: libudp.a
+
+LIB_NAME = libudp
+SHARED_LIB = libudp
+SHARED_DEPS = $(STAGING)/lib/libauth.so $(STAGING)/lib/libc.so
+
+INSTALL_LIBS = libudp.a
+
+# (net/udp.h is in lib)
+CFLAGS += $(LIBC_CFLAGS)
+
+include $(BUILD_HELPERS)/Makefile.common
