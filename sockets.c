@@ -123,10 +123,10 @@ static cap_id new_cap(void){
 
 // Wait for net to answer something, and give the answer to whoever asked. (s's lock is held)
 static void get_answer(struct sock *s){
-	cap_id from = s->cap;
+	cap_id from = s->cap, came = { 0 };
 	s->receiving = true;
 	pthread_mutex_unlock(&s->lock);
-	const size_t got = ipc_recv(&from, s->answer, sizeof(net_tcp_message) + NET_TCP_MAX, NULL, 0, true);
+	const size_t got = ipc_recv(&from, s->answer, sizeof(net_tcp_message) + NET_TCP_MAX, &came, 1, true);
 	pthread_mutex_lock(&s->lock);
 	s->receiving = false;
 	if(got == 0){
@@ -136,8 +136,13 @@ static void get_answer(struct sock *s){
 		if(got >= sizeof(net_tcp_message) && s->answer->header.type == NET_TCP && s->answer->uid == q->uid){
 			const size_t size = sizeof(net_tcp_message) + q->room;
 			memcpy(q->m, s->answer, (got < size) ? got : size);
+			q->m->cap = came; // (someone who's connected)
+			came.id = 0;
 			q->answered = true;
 		}
+	}
+	if(came.id != 0){
+		cap_destroy(came);
 	}
 	pthread_cond_broadcast(&s->news);
 }
