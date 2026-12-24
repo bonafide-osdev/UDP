@@ -9,6 +9,8 @@
 #include "sys/os.h"
 #include "auth/auth.h"
 #include "net/udp.h"
+#include "net/ping.h"
+#include "turns.h"
 
 static cap_id net_cap = { CAP_ALL };
 
@@ -16,18 +18,19 @@ static cap_id net_cap = { CAP_ALL };
 static union {
 	net_udp_ask ask;
 	net_udp_data data;
+	net_ping_ask ping;
 	u8 space[sizeof(net_udp_data) + NET_UDP_MAX];
 } m;
 
 #define PATIENCE 1000 // how long net can take to answer (in 100ths of a second)
 
-static bool refused; // did net say that nobody has the port that something went to ?
+static u32 status; // what net said about the last one (0: it didn't)
 
 // Send what's in m to net. If it's something that net answers, wait for that (which can take
 // it this long, as well as PATIENCE). false: it didn't work
 static bool talk(u32 type, size_t size, u32 wait){
 	static u32 last_uid = 0;
-	refused = false;
+	status = 0;
 	if(net_cap.id == CAP_ALL){
 		net_cap = auth_get_service("net");
 	}
@@ -51,8 +54,8 @@ static bool talk(u32 type, size_t size, u32 wait){
 		const size_t got = ipc_recv(&from, &m, sizeof(m), NULL, 0, true);
 		if(got >= sizeof(m.data) && m.data.header.type == type && m.data.uid == uid
 		   && m.data.length == got - sizeof(m.data)){
-			refused = (m.data.status == net_udp_refused);
-			return m.data.status == net_udp_ok;
+			status = m.data.status;
+			return status == net_udp_ok;
 		}
 		if(got == 0){
 			yield(); // (NPM's doesn't wait, and MM's doesn't if net is gone)
@@ -86,7 +89,7 @@ bool udp_send(u16 port, u32 their_ip, u16 their_port, const void *data, size_t l
 }
 
 int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their_port){
-	if(!ask(NET_UDP_RECV, port, wait) && !refused){
+	if(!ask(NET_UDP_RECV, port, wait) && status != net_udp_refused){
 		return -1;
 	}
 	const size_t length = (m.data.length < max) ? m.data.length : max;
@@ -97,7 +100,7 @@ int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their
 	if(their_port != NULL){
 		*their_port = m.data.their_port;
 	}
-	return refused ? -2 : (int)length;
+	return (status == net_udp_refused) ? -2 : (int)length;
 }
 
 bool net_device(u32 which, net_device_info *info){
@@ -126,4 +129,18 @@ bool udp_address(const char *text, u32 *ip){
 	}
 	*ip = all;
 	return true;
+}
+
+int net_ping(u32 ip, u32 size, u32 wait, net_ping_answer *answer){
+	lock_udp();
+	m.ping.ip = ip;
+	m.ping.size = size;
+	m.ping.wait = wait;
+	talk(NET_PING, sizeof(m.ping), wait);
+	const int result = (status == 0) ? net_udp_error : (int)status;
+	if(status != 0 && m.data.length == sizeof(*answer)){
+		memcpy(answer, m.data.data, sizeof(*answer));
+	}
+	unlock_udp();
+	return result;
 }
