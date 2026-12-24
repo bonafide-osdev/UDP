@@ -14,6 +14,7 @@
 #include "sys/os.h"
 #include "sys/socket.h"
 #include "net/udp.h"
+#include "turns.h"
 
 // ---- addresses
 
@@ -140,17 +141,45 @@ static int read_answer(const u8 *a, size_t length, const u8 *q, size_t q_length,
 
 static u32 find_server(void){
 	net_device_info info;
-	for(u32 d = 0; net_device(d, &info); d++){
-		if(info.dns != 0){
-			return info.dns;
-		}
+	u32 dns = 0;
+	lock_udp();
+	for(u32 d = 0; dns == 0 && net_device(d, &info); d++){
+		dns = info.dns;
 	}
-	return 0;
+	unlock_udp();
+	return dns;
+}
+
+static bool ask_server(u16 port, u32 server, const u8 *question, size_t length){
+	lock_udp();
+	const bool sent = udp_send(port, server, DNS_PORT, question, length);
+	unlock_udp();
+	return sent;
+}
+
+// Wait for the answer. Returns the same as read_answer
+static int get_answer(u16 port, u32 server, const u8 *question, size_t length, u32 *ips){
+	u8 answer[DNS_MAX];
+	u64 start, now;
+	int count = -1;
+	get_time(&start);
+	do{
+		u32 from;
+		u16 from_port;
+		lock_udp();
+		const int got = udp_recv(port, answer, sizeof(answer), UDP_TURN, &from, &from_port);
+		unlock_udp();
+		if(got >= 0 && from == server && from_port == DNS_PORT){
+			count = read_answer(answer, got, question, length, ips);
+		}
+		get_time(&now);
+	}while(count < 0 && now - start < PATIENCE);
+	return count;
 }
 
 // Returns how many addresses, or one of getaddrinfo's errors if it's less than 0
 static int look_up(const char *name, u32 *ips){
-	static u8 question[DNS_MAX], answer[DNS_MAX];
+	u8 question[DNS_MAX];
 	if(udp_address(name, &ips[0])){
 		return 1;
 	}
@@ -161,25 +190,25 @@ static int look_up(const char *name, u32 *ips){
 	const u16 id = __builtin_ia32_rdtsc() >> 4; // (so that nobody else can guess it)
 	const size_t length = make_question(question, id, name);
 	const u32 server = (length > 0) ? find_server() : 0;
-	const u16 port = (server != 0) ? udp_open(0) : 0;
+	u16 port = 0;
+	if(server != 0){
+		lock_udp();
+		port = udp_open(0);
+		unlock_udp();
+	}
 	if(length == 0 || port == 0){
 		return (length == 0) ? -EAI_NONAME : -EAI_AGAIN;
 	}
 	int count = -1;
 	for(int i = 0; i < TRIES && count < 0; i++){
-		if(!udp_send(port, server, DNS_PORT, question, length)){
+		if(!ask_server(port, server, question, length)){
 			break;
 		}
-		u32 from;
-		u16 from_port;
-		int got;
-		while(count < 0 && (got = udp_recv(port, answer, sizeof(answer), PATIENCE, &from, &from_port)) >= 0){
-			if(from == server && from_port == DNS_PORT){
-				count = read_answer(answer, got, question, length, ips);
-			}
-		}
+		count = get_answer(port, server, question, length, ips);
 	}
+	lock_udp();
 	udp_close(port);
+	unlock_udp();
 	return (count > 0) ? count : (count == 0) ? -EAI_NONAME : -EAI_AGAIN;
 }
 

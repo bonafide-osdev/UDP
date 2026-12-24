@@ -20,10 +20,10 @@
 #include "extra/stream_hooks.h"
 #include "net/tcp.h"
 #include "net/udp.h"
+#include "turns.h"
 
 #define FOR_EVER 0xFFFFFFFF // (in 100ths of a second)
 #define TURN 1000 // the longest that net's asked to wait for at once
-#define UDP_TURN 20 // (other threads can't use any UDP socket while one waits)
 
 // Something that a thread has asked net, and is waiting for the answer to
 struct question {
@@ -52,12 +52,11 @@ struct sock {
 	net_tcp_message *answer; // (where it puts them)
 };
 
-// udp.c can only do one thing at once. Threads get their turns in order
 static pthread_mutex_t udp_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t udp_news = PTHREAD_COND_INITIALIZER;
 static u32 udp_next = 0, udp_serving = 0;
 
-static void lock_udp(void){
+void lock_udp(void){
 	pthread_mutex_lock(&udp_mutex);
 	const u32 turn = udp_next++;
 	while(udp_serving != turn){
@@ -66,7 +65,7 @@ static void lock_udp(void){
 	pthread_mutex_unlock(&udp_mutex);
 }
 
-static void unlock_udp(void){
+void unlock_udp(void){
 	pthread_mutex_lock(&udp_mutex);
 	udp_serving++;
 	pthread_cond_broadcast(&udp_news);
