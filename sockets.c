@@ -11,6 +11,7 @@
 #include "pthread.h"
 #include "stdlib.h"
 #include "string.h"
+#include "unistd.h"
 #include "sys/select.h"
 #include "sys/socket.h"
 #include "sys/time.h"
@@ -642,11 +643,20 @@ static short look_udp(struct sock *s){
 	return got;
 }
 
-static short look(const struct pollfd *p){
+// Something else that's open can always be read or written, though that can wait. A terminal is only asked about
+// by itself: with others, reading it could hold them up for ever
+static short look_other(const struct pollfd *p, bool alone){
+	if(fcntl(p->fd, F_GETFD) == -1){
+		return POLLNVAL;
+	}
+	return p->events & ((alone || !isatty(p->fd)) ? POLLIN | POLLOUT : POLLOUT);
+}
+
+static short look(const struct pollfd *p, bool alone){
 	struct sock *s = __libc_get_stream(p->fd, &hooks);
 	net_tcp_message m;
 	if(s == NULL){
-		return (p->fd >= 0 && p->fd <= 2) ? p->events & POLLOUT : POLLNVAL;
+		return look_other(p, alone);
 	}
 	if(s->type != SOCK_STREAM){
 		const short got = (p->events & POLLIN) ? look_udp(s) : 0;
@@ -670,7 +680,7 @@ int poll(struct pollfd *fds, nfds_t count, int ms){
 	while(1){
 		int ready = 0;
 		for(nfds_t i = 0; i < count; i++){
-			fds[i].revents = (fds[i].fd < 0) ? 0 : look(&fds[i]);
+			fds[i].revents = (fds[i].fd < 0) ? 0 : look(&fds[i], count == 1);
 			ready += (fds[i].revents != 0);
 		}
 		get_time(&now);
