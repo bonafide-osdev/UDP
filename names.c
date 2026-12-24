@@ -172,6 +172,9 @@ static int get_answer(u16 port, u32 server, const u8 *question, size_t length, u
 		if(got >= 0 && from == server && from_port == DNS_PORT){
 			count = read_answer(answer, got, question, length, ips);
 		}
+		if(got == -2){
+			break; // (it isn't there)
+		}
 		get_time(&now);
 	}while(count < 0 && now - start < PATIENCE);
 	return count;

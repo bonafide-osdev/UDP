@@ -97,6 +97,7 @@ static int to_errno(u32 status){
 		case net_tcp_reset: return ECONNRESET;
 		case net_tcp_lost: return ETIMEDOUT;
 		case net_tcp_in_use: return EADDRINUSE;
+		case net_tcp_unreachable: return EHOSTUNREACH;
 		case net_tcp_no_way: return ENETUNREACH;
 	}
 	return EINVAL;
@@ -483,6 +484,9 @@ ssize_t recvfrom(int fd, void *to, size_t max, int flags, struct sockaddr *from,
 		const int got = udp_recv(s->port, to, max, (wait < UDP_TURN) ? wait : UDP_TURN, &ip, &port);
 		unlock_udp();
 		const bool theirs = (s->peer.sin_port == 0 || (s->peer.sin_port == htons(port) && s->peer.sin_addr.s_addr == htonl(ip)));
+		if(got == -2 && theirs && s->peer.sin_port != 0){
+			return fail(ECONNREFUSED);
+		}
 		if(got >= 0 && theirs){
 			write_address(from, from_length, ip, port);
 			return got;

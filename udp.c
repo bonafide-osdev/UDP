@@ -21,10 +21,13 @@ static union {
 
 #define PATIENCE 1000 // how long net can take to answer (in 100ths of a second)
 
+static bool refused; // did net say that nobody has the port that something went to ?
+
 // Send what's in m to net. If it's something that net answers, wait for that (which can take
 // it this long, as well as PATIENCE). false: it didn't work
 static bool talk(u32 type, size_t size, u32 wait){
 	static u32 last_uid = 0;
+	refused = false;
 	if(net_cap.id == CAP_ALL){
 		net_cap = auth_get_service("net");
 	}
@@ -48,6 +51,7 @@ static bool talk(u32 type, size_t size, u32 wait){
 		const size_t got = ipc_recv(&from, &m, sizeof(m), NULL, 0, true);
 		if(got >= sizeof(m.data) && m.data.header.type == type && m.data.uid == uid
 		   && m.data.length == got - sizeof(m.data)){
+			refused = (m.data.status == net_udp_refused);
 			return m.data.status == net_udp_ok;
 		}
 		if(got == 0){
@@ -82,7 +86,7 @@ bool udp_send(u16 port, u32 their_ip, u16 their_port, const void *data, size_t l
 }
 
 int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their_port){
-	if(!ask(NET_UDP_RECV, port, wait)){
+	if(!ask(NET_UDP_RECV, port, wait) && !refused){
 		return -1;
 	}
 	const size_t length = (m.data.length < max) ? m.data.length : max;
@@ -93,7 +97,7 @@ int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their
 	if(their_port != NULL){
 		*their_port = m.data.their_port;
 	}
-	return length;
+	return refused ? -2 : (int)length;
 }
 
 bool net_device(u32 which, net_device_info *info){
