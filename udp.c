@@ -103,6 +103,15 @@ int udp_recv(u16 port, void *to, size_t max, u32 wait, u32 *their_ip, u16 *their
 	return (status == net_udp_refused) ? -2 : (int)length;
 }
 
+int udp_peek(u16 port, u32 *their_ip, u16 *their_port){
+	if(!ask(NET_UDP_PEEK, port, 0) && status != net_udp_refused){
+		return -1;
+	}
+	*their_ip = m.data.their_ip;
+	*their_port = m.data.their_port;
+	return (status == net_udp_refused) ? -2 : 0;
+}
+
 bool net_device(u32 which, net_device_info *info){
 	m.ask.port = which;
 	m.ask.wait = 0;

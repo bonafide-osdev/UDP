@@ -468,6 +468,11 @@ ssize_t send(int fd, const void *data, size_t length, int flags){
 	return sendto(fd, data, length, flags, NULL, 0);
 }
 
+// (UDP) if it's connected, it only gets what's from there
+static bool is_from_peer(const struct sock *s, u32 ip, u16 port){
+	return s->peer.sin_port == 0 || (s->peer.sin_port == htons(port) && s->peer.sin_addr.s_addr == htonl(ip));
+}
+
 ssize_t recvfrom(int fd, void *to, size_t max, int flags, struct sockaddr *from, socklen_t *from_length){
 	struct sock *s = find(fd);
 	if(s == NULL){
@@ -488,7 +493,7 @@ ssize_t recvfrom(int fd, void *to, size_t max, int flags, struct sockaddr *from,
 		lock_udp();
 		const int got = udp_recv(s->port, to, max, (wait < UDP_TURN) ? wait : UDP_TURN, &ip, &port);
 		unlock_udp();
-		const bool theirs = (s->peer.sin_port == 0 || (s->peer.sin_port == htons(port) && s->peer.sin_addr.s_addr == htonl(ip)));
+		const bool theirs = is_from_peer(s, ip, port);
 		if(got == -2 && theirs && s->peer.sin_port != 0){
 			return fail(ECONNREFUSED);
 		}
@@ -618,6 +623,25 @@ int setsockopt(int fd, int level, int option, const void *value, socklen_t lengt
 
 // ---- poll and select
 
+// (UDP) is there a packet to read ? What recvfrom wouldn't give them is lost here too
+static short look_udp(struct sock *s){
+	short got = 0;
+	u32 ip;
+	u16 port;
+	int found;
+	lock_udp();
+	while(got == 0 && s->port != 0 && (found = udp_peek(s->port, &ip, &port)) != -1){
+		if(is_from_peer(s, ip, port) && (found == 0 || s->peer.sin_port != 0)){
+			got = (found == 0) ? POLLIN : POLLIN | POLLERR; // (they'd get an error straight away)
+		}else{
+			char unused;
+			udp_recv(s->port, &unused, sizeof(unused), 0, NULL, NULL);
+		}
+	}
+	unlock_udp();
+	return got;
+}
+
 static short look(const struct pollfd *p){
 	struct sock *s = __libc_get_stream(p->fd, &hooks);
 	net_tcp_message m;
@@ -625,7 +649,8 @@ static short look(const struct pollfd *p){
 		return (p->fd >= 0 && p->fd <= 2) ? p->events & POLLOUT : POLLNVAL;
 	}
 	if(s->type != SOCK_STREAM){
-		return p->events & POLLOUT; // (net doesn't say if there's a packet)
+		const short got = (p->events & POLLIN) ? look_udp(s) : 0;
+		return got | (p->events & POLLOUT); // (it can always send)
 	}
 	if(s->cap.id == 0){
 		return POLLHUP;
