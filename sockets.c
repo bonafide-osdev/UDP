@@ -649,6 +649,11 @@ static short look_other(const struct pollfd *p, bool alone){
 	if(fcntl(p->fd, F_GETFD) == -1){
 		return POLLNVAL;
 	}
+	const int pipe = __libc_pipe_events(p->fd);
+	if(pipe != -1){
+		return (((pipe & PIPE_CAN_READ) ? POLLIN : 0) & p->events) | (((pipe & PIPE_CAN_WRITE) ? POLLOUT : 0) & p->events)
+			| ((pipe & PIPE_OVER) ? POLLHUP : 0);
+	}
 	return p->events & ((alone || !isatty(p->fd)) ? POLLIN | POLLOUT : POLLOUT);
 }
 
