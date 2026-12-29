@@ -1,7 +1,7 @@
 //              ---- names.c ----
 // this source code (making up part of libudp (the user-space library for UDP))
-// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
-// this code is covered by the BGL (BFOS Global License)
+// is copyright 2026 Scott Parlane
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // Addresses as text, and the names that DNS servers know (RFC 1035)
 

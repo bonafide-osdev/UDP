@@ -1,7 +1,7 @@
 //              ---- sockets.c ----
 // this source code (making up part of libudp (the user-space library for UDP))
-// is copyright 2008 ScottNZ LTD, ALL RIGHTS RESERVED
-// this code is covered by the BGL (BFOS Global License)
+// is copyright 2026 Scott Parlane
+// SPDX-License-Identifier: LGPL-3.0-only
 
 // The standard socket calls. net does TCP (see net/tcp.h), and udp.c talks to it about UDP
 
